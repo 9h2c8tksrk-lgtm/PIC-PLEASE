@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Pic Please</title>
+<meta name="theme-color" content="#ff7a59">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Pic Please">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root{--bg:#fff8f1;--ink:#2b2118;--muted:#8a7a6c;--accent:#ff7a59;--accent2:#ffb347;--card:#fff;--line:#f0e2d3;--ok:#2fae6b}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Rounded","Segoe UI",Roboto,sans-serif}
+  body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  .screen{display:none;min-height:100%;flex-direction:column;align-items:center;padding:24px;gap:18px}
+  .screen.on{display:flex}
+  h1{font-size:34px;margin:12px 0 0;letter-spacing:-.5px;text-align:center}
+  h2{font-size:22px;margin:4px 0}
+  p{margin:0;color:var(--muted);text-align:center;line-height:1.45;font-size:17px;max-width:520px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:20px;width:100%;max-width:560px;box-shadow:0 4px 18px rgba(80,40,0,.06)}
+  input[type=text],input[type=password]{width:100%;font-size:20px;padding:14px 16px;border-radius:14px;border:2px solid var(--line);background:#fffdfb;outline:none}
+  input:focus{border-color:var(--accent)}
+  button{font:inherit;font-size:19px;font-weight:600;border:0;border-radius:16px;padding:15px 20px;background:var(--accent);color:#fff;cursor:pointer;width:100%}
+  button.soft{background:#fbe9dc;color:#7a3e22}
+  button.ghost{background:transparent;color:var(--muted);font-weight:500;font-size:16px;padding:8px}
+  button:disabled{opacity:.5}
+  .row{display:flex;gap:12px;width:100%}
+  .role{flex:1;padding:22px 10px;font-size:22px;border-radius:20px;background:#fff;color:var(--ink);border:3px solid var(--line)}
+  .role.sel{border-color:var(--accent);background:#fff1ea}
+  .topbar{width:100%;max-width:900px;display:flex;justify-content:space-between;align-items:center}
+  .topbar .who{font-weight:700;font-size:20px}
+  .pill{font-size:14px;padding:7px 12px;border-radius:99px;background:#fbe9dc;color:#7a3e22;width:auto;font-weight:600}
+  #bigBtn{width:260px;height:260px;border-radius:50%;font-size:30px;line-height:1.15;background:radial-gradient(circle at 35% 30%,var(--accent2),var(--accent));box-shadow:0 14px 40px rgba(255,122,89,.45),inset 0 -8px 0 rgba(0,0,0,.08);margin-top:20px;transition:transform .12s}
+  #bigBtn:active{transform:scale(.95)}
+  #bigBtn .emo{font-size:72px;display:block;margin-bottom:6px}
+  #bigBtn.waiting{animation:pulse 1.6s infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 14px 40px rgba(255,122,89,.45)}50%{box-shadow:0 14px 70px rgba(255,122,89,.85)}}
+  .map{width:100%;max-width:900px;height:46vh;min-height:300px;border-radius:22px;overflow:hidden;border:1px solid var(--line)}
+  .pin{width:64px;height:64px;border-radius:50%;border:4px solid #fff;box-shadow:0 4px 14px rgba(0,0,0,.35);background:#ddd center/cover no-repeat;position:relative}
+  .pin:after{content:"";position:absolute;left:50%;bottom:-13px;margin-left:-8px;border:8px solid transparent;border-top-color:#fff;border-bottom:0}
+  .pin.new{animation:drop .8s cubic-bezier(.3,1.6,.5,1)}
+  @keyframes drop{from{transform:translateY(-220px);opacity:0}to{transform:none;opacity:1}}
+  .req{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+  .req:last-child{border-bottom:0}
+  .req .t{flex:1}
+  .req .t b{font-size:19px}
+  .req .t small{display:block;color:var(--muted)}
+  .req button{width:auto;padding:12px 16px;font-size:17px}
+  .req.hl{background:#fff1ea;border-radius:12px;padding:12px}
+  label.sw{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:16px;color:var(--ink)}
+  label.sw input{width:22px;height:22px;accent-color:var(--accent)}
+  #reveal{position:fixed;inset:0;background:rgba(20,12,6,.92);display:none;flex-direction:column;align-items:center;justify-content:center;gap:18px;z-index:2000;padding:24px}
+  #reveal.on{display:flex}
+  #reveal img{max-width:92vw;max-height:66vh;border-radius:20px;border:6px solid #fff;box-shadow:0 20px 60px rgba(0,0,0,.5);transform:scale(.4) rotate(-6deg);opacity:0;transition:transform .7s cubic-bezier(.3,1.5,.5,1),opacity .4s}
+  #reveal.show img{transform:none;opacity:1}
+  #reveal .from{color:#fff;font-size:24px;font-weight:700}
+  #reveal button{max-width:360px}
+  .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:14px;font-size:16px;z-index:3000;display:none;max-width:90vw;text-align:center}
+  .steps{text-align:left;color:var(--ink);font-size:18px;line-height:1.7;padding-left:22px;margin:0}
+  .muted{color:var(--muted);font-size:14px}
+  .busy{position:fixed;inset:0;background:rgba(255,248,241,.85);display:none;align-items:center;justify-content:center;z-index:2500;font-size:20px;font-weight:600;flex-direction:column;gap:10px}
+  .busy.on{display:flex}
+  .spinner{width:44px;height:44px;border-radius:50%;border:5px solid #fbe9dc;border-top-color:var(--accent);animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+
+<!-- Install instructions (iPad / iPhone in Safari) -->
+<section class="screen" id="s-install">
+  <h1>📸 Pic Please</h1>
+  <p>First, add this to your Home Screen so notifications can work.</p>
+  <div class="card">
+    <ol class="steps">
+      <li>Tap the <b>Share</b> button <span style="font-size:22px">⬆︎</span> (top right on iPad)</li>
+      <li>Choose <b>Add to Home Screen</b></li>
+      <li>Tap <b>Add</b>, then open <b>Pic Please</b> from your Home Screen</li>
+    </ol>
+  </div>
+  <button class="ghost" onclick="go('login')">Skip for now</button>
+</section>
+
+<!-- Family login -->
+<section class="screen" id="s-login">
+  <h1>📸 Pic Please</h1>
+  <p>Enter the family password.</p>
+  <div class="card" style="display:flex;flex-direction:column;gap:14px">
+    <input id="pw" type="password" placeholder="Family password" autocomplete="current-password" autocapitalize="off">
+    <button id="loginBtn">Let's go</button>
+  </div>
+</section>
+
+<!-- Device setup -->
+<section class="screen" id="s-setup">
+  <h1>Who's using this?</h1>
+  <div class="card" style="display:flex;flex-direction:column;gap:16px">
+    <div class="row">
+      <button class="role" data-role="kid">🧒<br>Kid</button>
+      <button class="role" data-role="parent">🧑<br>Parent</button>
+    </div>
+    <input id="nameIn" type="text" placeholder="Your name (e.g. Mia, Dad)" maxlength="20">
+    <button id="setupBtn">Done</button>
+  </div>
+</section>
+
+<!-- Kid -->
+<section class="screen" id="s-kid">
+  <div class="topbar"><span class="who" id="kidHello"></span><button class="pill notifBtn" style="display:none">🔔 Turn on alerts</button></div>
+  <button id="bigBtn"><span class="emo">📸</span>Send me<br>a pic!</button>
+  <p id="kidStatus">Tap the button and a grown-up will get a ping.</p>
+  <div class="map" id="kidMap"></div>
+  <p class="muted" id="kidCount"></p>
+</section>
+
+<!-- Parent -->
+<section class="screen" id="s-parent">
+  <div class="topbar"><span class="who" id="parHello"></span><button class="pill notifBtn" style="display:none">🔔 Turn on alerts</button></div>
+  <div class="card">
+    <h2>Photo requests</h2>
+    <div id="reqList"><p class="muted" style="text-align:left">No one's asking right now.</p></div>
+  </div>
+  <div class="card" style="display:flex;flex-direction:column;gap:12px">
+    <label class="sw">Show approximate location only (suburb level)<input type="checkbox" id="approx"></label>
+    <button class="soft" id="surpriseBtn">🎁 Send a surprise pic to everyone</button>
+  </div>
+  <div class="map" id="parMap"></div>
+</section>
+
+<div id="reveal">
+  <div class="from" id="revFrom"></div>
+  <img id="revImg" alt="">
+  <button id="revBtn">📍 Where were you?</button>
+  <button class="ghost" style="color:#ddd" onclick="closeReveal()">Close</button>
+</div>
+<div class="busy" id="busy"><div class="spinner"></div><div id="busyTxt">Sending…</div></div>
+<div class="toast" id="toast"></div>
+<input type="file" id="cam" accept="image/*" capture="environment" style="display:none">
+
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const SUPA_URL = 'https://botdhowoytwczstqrjom.supabase.co';
+const SUPA_KEY = 'sb_publishable_FQkw8ntiw0IT-XynvcIaJg_4wv3l5tO';
+const VAPID_PUBLIC = 'BN8Bm1LELb977kvRwnRQbDdOMYB212Zc_OQUPZ80pfz1GFWOsG6IiXvgMRjicJQc7smhdqNz4-N2l_A5hVau9Wc';
+const FAMILY_EMAIL = 'family@picplease.app';
+const BUCKET = 'pic-please';
+
+const sb = createClient(SUPA_URL, SUPA_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+const $ = (id) => document.getElementById(id);
+const store = { get(k){ try{return JSON.parse(localStorage.getItem(k))}catch{return null} }, set(k,v){ try{localStorage.setItem(k,JSON.stringify(v))}catch{} } };
+let me = store.get('pp_device');
+let swReg = null;
+const params = new URLSearchParams(location.search);
+
+window.go = (name) => { document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === 's-' + name)); };
+const toast = (msg, ms = 3000) => { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', ms); };
+const busy = (on, txt = 'Sending…') => { $('busyTxt').textContent = txt; $('busy').classList.toggle('on', on); };
+const ago = (iso) => { const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s/60) + ' min ago'; if (s < 86400) return Math.floor(s/3600) + ' hr ago'; return new Date(iso).toLocaleDateString(); };
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// ---------- service worker + push ----------
+async function initSW() {
+  if (!('serviceWorker' in navigator)) return;
+  try { swReg = await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn(e); }
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.url) handleLink(new URL(e.data.url, location.href)); });
+}
+function b64uToU8(s) { const p = '='.repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map(c => c.charCodeAt(0))); }
+function updateNotifBtns() {
+  const show = ('Notification' in window) && Notification.permission !== 'granted';
+  document.querySelectorAll('.notifBtn').forEach(b => b.style.display = show ? '' : 'none');
+}
+async function enablePush() {
+  if (!('Notification' in window) || !swReg || !('pushManager' in swReg)) {
+    toast(isIOS() && !isStandalone() ? 'Add Pic Please to your Home Screen first, then open it from there.' : 'This device can’t do notifications.', 5000); return;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Alerts are off. You can turn them on in Settings › Notifications.', 5000); updateNotifBtns(); return; }
+  await saveSubscription();
+  updateNotifBtns();
+  toast('🔔 Alerts are on!');
+}
+async function saveSubscription() {
+  if (!swReg || !me || Notification.permission !== 'granted') return;
+  try {
+    let sub = await swReg.pushManager.getSubscription();
+    if (!sub) sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(VAPID_PUBLIC) });
+    await sb.from('pp_devices').update({ push_sub: sub.toJSON() }).eq('id', me.id);
+  } catch (e) { console.warn('subscribe failed', e); }
+}
+document.querySelectorAll('.notifBtn').forEach(b => b.onclick = enablePush);
+
+async function notify(payload) {
+  try { await sb.functions.invoke('pp-notify', { body: payload }); } catch (e) { console.warn('notify failed', e); }
+}
+
+// ---------- login + setup ----------
+$('loginBtn').onclick = async () => {
+  const pw = $('pw').value.trim();
+  if (!pw) return;
+  $('loginBtn').disabled = true;
+  const { error } = await sb.auth.signInWithPassword({ email: FAMILY_EMAIL, password: pw });
+  $('loginBtn').disabled = false;
+  if (error) { toast('That password didn’t work. Try again.'); return; }
+  route();
+};
+$('pw').addEventListener('keydown', e => { if (e.key === 'Enter') $('loginBtn').click(); });
+
+let pickedRole = null;
+document.querySelectorAll('.role').forEach(b => b.onclick = () => {
+  pickedRole = b.dataset.role;
+  document.querySelectorAll('.role').forEach(x => x.classList.toggle('sel', x === b));
+});
+$('setupBtn').onclick = async () => {
+  const name = $('nameIn').value.trim();
+  if (!pickedRole) return toast('Pick Kid or Parent');
+  if (!name) return toast('Type your name');
+  $('setupBtn').disabled = true;
+  const { data, error } = await sb.from('pp_devices').insert({ name, role: pickedRole }).select().single();
+  $('setupBtn').disabled = false;
+  if (error) return toast('Couldn’t save — check your connection.');
+  me = { id: data.id, name: data.name, role: data.role };
+  store.set('pp_device', me);
+  route();
+};
+
+// ---------- maps ----------
+const maps = {};
+const markers = {};
+function makeMap(elId) {
+  if (maps[elId]) return maps[elId];
+  const m = L.map(elId, { zoomControl: true, attributionControl: true }).setView([-31.95, 115.86], 10);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+  maps[elId] = m; markers[elId] = {};
+  return m;
+}
+function pinIcon(url, isNew) {
+  return L.divIcon({ className: '', html: `<div class="pin${isNew ? ' new' : ''}" style="background-image:url('${url}')"></div>`, iconSize: [64, 64], iconAnchor: [32, 77], popupAnchor: [0, -70] });
+}
+async function signedUrls(paths) {
+  if (!paths.length) return {};
+  const { data } = await sb.storage.from(BUCKET).createSignedUrls(paths, 60 * 60 * 6);
+  const out = {}; (data || []).forEach(d => { if (d.signedUrl) out[d.path] = d.signedUrl; }); return out;
+}
+let photoCache = {};
+async function loadPins(elId) {
+  const m = makeMap(elId);
+  let q = sb.from('pp_photos').select('*').order('created_at', { ascending: false }).limit(200);
+  if (me.role === 'kid') q = q.or(`to_device_id.is.null,to_device_id.eq.${me.id}`);
+  const { data } = await q;
+  const rows = data || [];
+  const urls = await signedUrls(rows.map(r => r.path));
+  const pts = [];
+  rows.forEach(r => {
+    r.url = urls[r.path]; photoCache[r.id] = r;
+    if (r.lat == null || !r.url || markers[elId][r.id]) return;
+    addMarker(elId, r, false); pts.push([r.lat, r.lng]);
+  });
+  const all = Object.values(markers[elId]).map(mk => mk.getLatLng());
+  if (all.length === 1) m.setView(all[0], 14); else if (all.length > 1) m.fitBounds(L.latLngBounds(all), { padding: [50, 50], maxZoom: 15 });
+  if (elId === 'kidMap') $('kidCount').textContent = rows.length ? `${rows.length} photo${rows.length > 1 ? 's' : ''} so far — tap a pin to see it` : '';
+  setTimeout(() => m.invalidateSize(), 200);
+}
+function addMarker(elId, r, isNew) {
+  const mk = L.marker([r.lat, r.lng], { icon: pinIcon(r.url, isNew) }).addTo(maps[elId]);
+  mk.on('click', () => openReveal(r, false));
+  markers[elId][r.id] = mk;
+  return mk;
+}
+
+// ---------- reveal (kid gets a photo) ----------
+let revealing = null;
+async function openReveal(r, fresh = true) {
+  if (!r.url) { const u = await signedUrls([r.path]); r.url = u[r.path]; }
+  revealing = r;
+  $('revFrom').textContent = fresh ? `${r.from_name} sent you a pic! 🎉` : `From ${r.from_name} · ${ago(r.created_at)}`;
+  $('revImg').src = r.url;
+  $('revBtn').style.display = r.lat != null ? '' : 'none';
+  $('reveal').classList.remove('show'); $('reveal').classList.add('on');
+  $('revImg').onload = () => requestAnimationFrame(() => $('reveal').classList.add('show'));
+  if (fresh && r.lat != null) { clearTimeout(window._revT); window._revT = setTimeout(() => { if (revealing === r && $('reveal').classList.contains('on')) $('revBtn').click(); }, 5000); }
+}
+window.closeReveal = () => { $('reveal').classList.remove('on', 'show'); clearTimeout(window._revT); };
+$('revBtn').onclick = () => {
+  const r = revealing; closeReveal();
+  const elId = me.role === 'kid' ? 'kidMap' : 'parMap';
+  const m = makeMap(elId);
+  document.getElementById(elId).scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (markers[elId][r.id]) { markers[elId][r.id].remove(); delete markers[elId][r.id]; }
+  m.flyTo([r.lat, r.lng], r.approximate ? 13 : 16, { duration: 1.4 });
+  setTimeout(() => addMarker(elId, r, true), 1300);
+};
+
+// ---------- kid ----------
+$('bigBtn').onclick = async () => {
+  const b = $('bigBtn'); if (b.disabled) return;
+  b.disabled = true;
+  const { data, error } = await sb.from('pp_requests').insert({ kid_device_id: me.id, kid_name: me.name }).select().single();
+  if (error) { b.disabled = false; return toast('Hmm, that didn’t send. Try again.'); }
+  b.classList.add('waiting');
+  $('kidStatus').textContent = 'Ping sent! Waiting for a pic… 📬';
+  await notify({ target: 'parents', title: `📸 ${me.name} wants a pic!`, body: 'Tap to take a photo and send it.', url: `./?req=${data.id}`, tag: 'req-' + data.id });
+  setTimeout(() => { b.disabled = false; }, 20000);
+};
+function kidGotPhoto(r) {
+  $('bigBtn').classList.remove('waiting');
+  $('kidStatus').textContent = 'Tap the button and a grown-up will get a ping.';
+  openReveal(r, true);
+}
+
+// ---------- parent ----------
+let pendingReq = null; // request being answered (null = surprise to all)
+async function loadRequests(highlightId) {
+  const since = new Date(Date.now() - 2 * 86400000).toISOString();
+  const { data } = await sb.from('pp_requests').select('*').is('fulfilled_at', null).gte('created_at', since).order('created_at', { ascending: false });
+  const el = $('reqList');
+  if (!data || !data.length) { el.innerHTML = '<p class="muted" style="text-align:left">No one\'s asking right now.</p>'; return; }
+  el.innerHTML = data.map(r => `<div class="req${r.id === highlightId ? ' hl' : ''}"><div class="t"><b>${esc(r.kid_name)}</b> wants a pic<small>${ago(r.created_at)}</small></div><button data-id="${r.id}">📷 Take photo</button></div>`).join('');
+  el.querySelectorAll('button').forEach(b => b.onclick = () => startCapture(data.find(r => r.id === b.dataset.id)));
+}
+let geoPromise = null;
+function getLocation() {
+  return new Promise(res => {
+    if (!navigator.geolocation) return res(null);
+    navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude }), () => res(null), { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+  });
+}
+function startCapture(req) {
+  pendingReq = req || null;
+  geoPromise = getLocation(); // start GPS while the camera is open
+  $('cam').value = '';
+  $('cam').click();
+}
+$('surpriseBtn').onclick = () => startCapture(null);
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const max = 1600, s = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
+}
+$('cam').onchange = async () => {
+  const file = $('cam').files[0]; if (!file) return;
+  busy(true, 'Finding your spot…');
+  try {
+    const loc = await geoPromise;
+    busy(true, 'Sending…');
+    const blob = await shrink(file);
+    const path = `${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
+    const up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg' });
+    if (up.error) throw up.error;
+    const approx = $('approx').checked;
+    const round = v => approx ? Math.round(v * 100) / 100 : v;
+    const row = { request_id: pendingReq?.id || null, to_device_id: pendingReq?.kid_device_id || null, from_name: me.name, path, lat: loc ? round(loc.lat) : null, lng: loc ? round(loc.lng) : null, approximate: approx };
+    const { data: photo, error } = await sb.from('pp_photos').insert(row).select().single();
+    if (error) throw error;
+    if (pendingReq) {
+      await sb.from('pp_requests').update({ fulfilled_at: new Date().toISOString() }).eq('kid_device_id', pendingReq.kid_device_id).is('fulfilled_at', null);
+      await notify({ target: 'device', device_id: pendingReq.kid_device_id, title: `🎉 ${me.name} sent you a pic!`, body: loc ? 'Tap to see it and where they are.' : 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id });
+    } else {
+      const { data: kids } = await sb.from('pp_devices').select('id').eq('role', 'kid');
+      await Promise.all((kids || []).map(k => notify({ target: 'device', device_id: k.id, title: `🎁 Surprise pic from ${me.name}!`, body: 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id })));
+    }
+    busy(false);
+    toast(loc ? '✅ Sent with your location!' : '✅ Sent! (Couldn’t get your location this time)', 3500);
+    photo.url = URL.createObjectURL(blob);
+    if (photo.lat != null) { makeMap('parMap').flyTo([photo.lat, photo.lng], 15); addMarker('parMap', photo, true); }
+    loadRequests();
+  } catch (e) {
+    console.error(e); busy(false); toast('Couldn’t send that one — check your connection and try again.', 4500);
+  }
+};
+
+// ---------- realtime ----------
+let channel = null;
+function subscribe() {
+  if (channel) return;
+  channel = sb.channel('pp-live')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'pp_photos' }, async ({ new: r }) => {
+      if (me.role === 'kid' && (r.to_device_id === me.id || r.to_device_id === null)) {
+        const u = await signedUrls([r.path]); r.url = u[r.path]; photoCache[r.id] = r; kidGotPhoto(r);
+      }
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'pp_requests' }, () => { if (me.role === 'parent') loadRequests(); })
+    .subscribe();
+}
+
+// ---------- deep links from notifications ----------
+async function handleLink(u) {
+  const ph = u.searchParams.get('photo'), rq = u.searchParams.get('req');
+  if (ph) {
+    let r = photoCache[ph];
+    if (!r) { const { data } = await sb.from('pp_photos').select('*').eq('id', ph).single(); r = data; }
+    if (r) { if (me?.role === 'kid') kidGotPhoto(r); else openReveal(r, false); }
+  }
+  if (rq && me?.role === 'parent') { await loadRequests(rq); toast('Tap “Take photo” to send it 📷'); }
+  if (ph || rq) history.replaceState(null, '', location.pathname);
+}
+
+// ---------- routing ----------
+async function route() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { go(isIOS() && !isStandalone() && !store.get('pp_skip_install') ? 'install' : 'login'); return; }
+  if (me) {
+    const { data } = await sb.from('pp_devices').select('id').eq('id', me.id).maybeSingle();
+    if (!data) { me = null; store.set('pp_device', null); }
+  }
+  if (!me) { go('setup'); return; }
+  updateNotifBtns(); saveSubscription(); subscribe();
+  if (me.role === 'kid') {
+    $('kidHello').textContent = `Hi ${me.name}! 👋`;
+    go('kid'); await loadPins('kidMap');
+  } else {
+    $('parHello').textContent = `Hi ${me.name}`;
+    go('parent'); await Promise.all([loadRequests(), loadPins('parMap')]);
+  }
+  handleLink(new URL(location.href));
+}
+document.querySelector('#s-install .ghost').onclick = () => { store.set('pp_skip_install', true); go('login'); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) { if (me.role === 'parent') loadRequests(); updateNotifBtns(); } });
+
+await initSW();
+route();
+</script>
+</body>
+</html>
