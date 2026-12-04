@@ -733,7 +733,12 @@ async function route() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) { go(isIOS() && !isStandalone() && !store.get('pp_skip_install') ? 'install' : 'login'); return; }
   if (me) {
-    const { data } = await sb.from('pp_devices').select('id').eq('id', me.id).maybeSingle();
+    // refresh names in case they were changed (e.g. renamed to "Mum")
+    const { data: fresh } = await sb.from('pp_devices').select('id,name,role').in('id', [...new Set([me.id, ...profiles.map(p => p.id)])]);
+    const byId = Object.fromEntries((fresh || []).map(d => [d.id, d]));
+    profiles = profiles.filter(p => byId[p.id]).map(p => ({ id: p.id, name: byId[p.id].name, role: byId[p.id].role })); saveProfiles();
+    const data = byId[me.id];
+    if (data) { me = { id: data.id, name: data.name, role: data.role }; store.set('pp_device', me); }
     if (!data) { profiles = profiles.filter(p => p.id !== me.id); saveProfiles(); me = profiles[0] || null; store.set('pp_device', me); }
   }
   if (!me) { $('setupBack').style.display = 'none'; go('setup'); return; }
