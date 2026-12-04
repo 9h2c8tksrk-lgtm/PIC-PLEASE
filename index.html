@@ -122,12 +122,14 @@
     </div>
     <input id="nameIn" type="text" placeholder="Your name (e.g. Mia, Dad)" maxlength="20">
     <button id="setupBtn">Done</button>
+    <button class="ghost" id="setupBack" style="display:none">Back</button>
   </div>
 </section>
 
 <!-- Kid -->
 <section class="screen" id="s-kid">
   <div class="topbar"><span class="who" id="kidHello"></span><button class="pill notifBtn" style="display:none">🔔 Turn on alerts</button></div>
+  <div class="chips" id="kidSwitch"></div>
   <p style="color:var(--ink);font-weight:600;margin-top:6px">Who do you want a pic from?</p>
   <div class="chips" id="parentChips"></div>
   <button id="bigBtn"><span class="emo">📸</span>Send me<br>a pic!</button>
@@ -198,6 +200,10 @@ const sb = createClient(SUPA_URL, SUPA_KEY, { auth: { persistSession: true, auto
 const $ = (id) => document.getElementById(id);
 const store = { get(k){ try{return JSON.parse(localStorage.getItem(k))}catch{return null} }, set(k,v){ try{localStorage.setItem(k,JSON.stringify(v))}catch{} } };
 let me = store.get('pp_device');
+// Several kids can share one iPad: each has their own profile (their own row), all on this device.
+let profiles = store.get('pp_profiles') || (me ? [me] : []);
+const saveProfiles = () => store.set('pp_profiles', profiles);
+const localKid = (id) => profiles.find(p => p.id === id && p.role === 'kid');
 let swReg = null;
 const params = new URLSearchParams(location.search);
 
@@ -236,7 +242,8 @@ async function saveSubscription() {
   try {
     let sub = await swReg.pushManager.getSubscription();
     if (!sub) sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(VAPID_PUBLIC) });
-    await sb.from('pp_devices').update({ push_sub: sub.toJSON() }).eq('id', me.id);
+    const ids = [...new Set([me.id, ...profiles.map(p => p.id)])];
+    await sb.from('pp_devices').update({ push_sub: sub.toJSON() }).in('id', ids);
   } catch (e) { console.warn('subscribe failed', e); }
 }
 document.querySelectorAll('.notifBtn').forEach(b => b.onclick = enablePush);
@@ -270,10 +277,36 @@ $('setupBtn').onclick = async () => {
   const { data, error } = await sb.from('pp_devices').insert({ name, role: pickedRole }).select().single();
   $('setupBtn').disabled = false;
   if (error) return toast('Couldn’t save — check your connection.');
-  me = { id: data.id, name: data.name, role: data.role };
-  store.set('pp_device', me);
-  route();
+  const prof = { id: data.id, name: data.name, role: data.role };
+  profiles = profiles.filter(p => p.id !== prof.id).concat(prof); saveProfiles();
+  $('nameIn').value = '';
+  switchProfile(prof.id);
 };
+$('setupBack').onclick = () => { if (me) route(); };
+function openAddKid() {
+  pickedRole = 'kid';
+  document.querySelectorAll('.role').forEach(x => x.classList.toggle('sel', x.dataset.role === 'kid'));
+  $('setupBack').style.display = '';
+  go('setup');
+}
+async function switchProfile(id) {
+  const p = profiles.find(x => x.id === id); if (!p) return;
+  me = p; store.set('pp_device', me);
+  closeReveal(); closeLove();
+  recentReqs = []; photoCache = {};
+  if (markers.kidMap) { Object.values(markers.kidMap).forEach(m => m.remove()); markers.kidMap = {}; }
+  $('bigBtn').classList.remove('waiting'); $('kidStatus').textContent = KID_IDLE;
+  await route();
+}
+function renderKidSwitch() {
+  const kids = profiles.filter(p => p.role === 'kid');
+  $('kidHello').textContent = `Hi ${me.name}! 👋`;
+  const el = $('kidSwitch');
+  el.innerHTML = (kids.length > 1 ? kids.map(k => `<button class="chip${k.id === me.id ? ' sel' : ''}" data-id="${k.id}">${esc(k.name)}</button>`).join('') : '') +
+    `<button class="chip" data-add="1" style="font-size:16px;padding:10px 16px">＋ ${kids.length > 1 ? 'Add' : 'Add another kid'}</button>`;
+  el.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { if (b.dataset.id !== me.id) switchProfile(b.dataset.id); });
+  el.querySelector('[data-add]').onclick = openAddKid;
+}
 
 // ---------- maps ----------
 const maps = {};
@@ -587,7 +620,7 @@ document.querySelectorAll('#snooze [data-min]').forEach(b => b.onclick = async (
   const until = new Date(Date.now() + Number(b.dataset.min) * 60000).toISOString();
   const { error } = await sb.from('pp_requests').update({ deferred_until: until, deferred_by: me.name, deferred_by_device_id: me.id, deferred_voice_path: myVoicePath, reminded_at: null }).eq('id', r.id);
   if (error) return toast('Couldn’t snooze — check your connection.');
-  await notify({ target: 'device', device_id: r.kid_device_id, title: `💖 ${me.name} loves you`, body: 'Busy right now, but will talk soon. Tap to hear a message.', url: `./?love=${r.id}`, tag: 'love-' + r.id });
+  await notify({ target: 'device', device_id: r.kid_device_id, title: `💖 ${r.kid_name}, ${me.name} loves you`, body: 'Busy right now, but will talk soon. Tap to hear a message.', url: `./?love=${r.id}`, tag: 'love-' + r.id });
   toast(`💖 Sent. I’ll remind you in ${b.textContent}.`);
   loadRequests();
 });
@@ -629,10 +662,10 @@ $('cam').onchange = async () => {
     if (error) throw error;
     if (pendingReq) {
       await sb.from('pp_requests').update({ fulfilled_at: new Date().toISOString() }).eq('id', pendingReq.id);
-      await notify({ target: 'device', device_id: pendingReq.kid_device_id, title: `🎉 ${me.name} sent you a pic!`, body: loc ? 'Tap to see it and where they are.' : 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id });
+      await notify({ target: 'device', device_id: pendingReq.kid_device_id, title: `🎉 ${pendingReq.kid_name}, ${me.name} sent you a pic!`, body: loc ? 'Tap to see it and where they are.' : 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id });
     } else {
-      const { data: kids } = await sb.from('pp_devices').select('id').eq('role', 'kid');
-      await Promise.all((kids || []).map(k => notify({ target: 'device', device_id: k.id, title: `🎁 Surprise pic from ${me.name}!`, body: 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id })));
+      const { data: kids } = await sb.from('pp_devices').select('id,name').eq('role', 'kid');
+      await Promise.all((kids || []).map(k => notify({ target: 'device', device_id: k.id, title: `🎁 ${k.name}, surprise pic from ${me.name}!`, body: 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id })));
     }
     busy(false);
     toast(loc ? '✅ Sent with your location!' : '✅ Sent! (Couldn’t get your location this time)', 3500);
@@ -650,14 +683,22 @@ function subscribe() {
   if (channel) return;
   channel = sb.channel('pp-live')
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'pp_photos' }, async ({ new: r }) => {
-      if (me.role === 'kid' && (r.to_device_id === me.id || r.to_device_id === null)) {
+      if (me.role !== 'kid') return;
+      if (r.to_device_id === me.id || r.to_device_id === null) {
+        const u = await signedUrls([r.path]); r.url = u[r.path]; photoCache[r.id] = r; kidGotPhoto(r);
+      } else if (localKid(r.to_device_id)) {
+        // a photo for another kid on this iPad: switch to them, then show it
+        await switchProfile(r.to_device_id);
         const u = await signedUrls([r.path]); r.url = u[r.path]; photoCache[r.id] = r; kidGotPhoto(r);
       }
     })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'pp_requests' }, ({ eventType, new: r, old }) => {
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'pp_requests' }, async ({ eventType, new: r, old }) => {
       if (me.role === 'parent') { loadRequests(); return; }
-      // kid: a parent just tapped "Not now" on my request
-      if (eventType === 'UPDATE' && r.kid_device_id === me.id && r.deferred_until && !r.fulfilled_at && !r.reminded_at && r.deferred_until !== old?.deferred_until) showLove(r);
+      // kid: a parent just tapped "Not now" on a request from a kid on this iPad
+      if (eventType === 'UPDATE' && localKid(r.kid_device_id) && r.deferred_until && !r.fulfilled_at && !r.reminded_at && r.deferred_until !== old?.deferred_until) {
+        if (r.kid_device_id !== me.id) await switchProfile(r.kid_device_id);
+        showLove(r);
+      }
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'pp_devices' }, () => { if (me.role === 'kid') loadParents().then(paintCooldown); })
     .subscribe();
@@ -666,18 +707,25 @@ function subscribe() {
 // ---------- deep links from notifications ----------
 async function handleLink(u) {
   const ph = u.searchParams.get('photo'), rq = u.searchParams.get('req'), lv = u.searchParams.get('love');
+  if (ph || rq || lv) history.replaceState(null, '', location.pathname);
   if (lv && me?.role === 'kid') {
     const { data } = await sb.from('pp_requests').select('*').eq('id', lv).maybeSingle();
-    if (data?.deferred_until && !data.fulfilled_at) showLove(data);
-    history.replaceState(null, '', location.pathname);
+    if (data?.deferred_until && !data.fulfilled_at) {
+      if (data.kid_device_id !== me.id && localKid(data.kid_device_id)) await switchProfile(data.kid_device_id);
+      showLove(data);
+    }
   }
   if (ph) {
     let r = photoCache[ph];
     if (!r) { const { data } = await sb.from('pp_photos').select('*').eq('id', ph).single(); r = data; }
-    if (r) { if (me?.role === 'kid') kidGotPhoto(r); else openReveal(r, false); }
+    if (r) {
+      if (me?.role === 'kid') {
+        if (r.to_device_id && r.to_device_id !== me.id && localKid(r.to_device_id)) await switchProfile(r.to_device_id);
+        kidGotPhoto(r);
+      } else openReveal(r, false);
+    }
   }
-  if (rq && me?.role === 'parent') { await loadRequests(rq); toast('Tap “Take photo” to send it 📷'); }
-  if (ph || rq) history.replaceState(null, '', location.pathname);
+  if (rq && me?.role === 'parent') { await loadRequests(rq); toast('Tap “Send” or “Not now” 📷'); }
 }
 
 // ---------- routing ----------
@@ -686,12 +734,13 @@ async function route() {
   if (!session) { go(isIOS() && !isStandalone() && !store.get('pp_skip_install') ? 'install' : 'login'); return; }
   if (me) {
     const { data } = await sb.from('pp_devices').select('id').eq('id', me.id).maybeSingle();
-    if (!data) { me = null; store.set('pp_device', null); }
+    if (!data) { profiles = profiles.filter(p => p.id !== me.id); saveProfiles(); me = profiles[0] || null; store.set('pp_device', me); }
   }
-  if (!me) { go('setup'); return; }
+  if (!me) { $('setupBack').style.display = 'none'; go('setup'); return; }
+  if (!profiles.some(p => p.id === me.id)) { profiles.push(me); saveProfiles(); }
   updateNotifBtns(); saveSubscription(); subscribe();
   if (me.role === 'kid') {
-    $('kidHello').textContent = `Hi ${me.name}! 👋`;
+    renderKidSwitch();
     go('kid'); await loadParents(); await Promise.all([loadKidState(), loadPins('kidMap')]);
   } else {
     $('parHello').textContent = `Hi ${me.name}`;
