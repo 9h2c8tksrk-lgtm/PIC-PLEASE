@@ -147,6 +147,16 @@
     <label class="sw">Show approximate location only (suburb level)<input type="checkbox" id="approx"></label>
     <button class="soft" id="surpriseBtn">🎁 Send a surprise pic to everyone</button>
   </div>
+  <div class="card" style="display:flex;flex-direction:column;gap:12px">
+    <h2>💖 Your “Not now” message</h2>
+    <p style="text-align:left" id="voiceInfo">Record yourself saying something like “Sorry, I’m busy at the moment, but I love you and I’ll talk soon.” Kids hear it when you tap Not now.</p>
+    <button id="recBtn">🎙️ Record (up to 15 sec)</button>
+    <div class="row" id="recActions" style="display:none">
+      <button class="soft" id="recPlay">▶️ Play</button>
+      <button id="recSave">✅ Use this</button>
+    </div>
+    <button class="ghost" id="voicePlayCur" style="display:none">▶️ Play my current message</button>
+  </div>
   <div class="map" id="parMap"></div>
 </section>
 
@@ -352,9 +362,18 @@ const pickedName = () => pickedParent === 'any' ? null : parents.find(p => p.id 
 
 // iOS only lets a page talk after a tap, so "unlock" speech whenever the kid taps something.
 let speechReady = false;
+function silentWav() {
+  const n = 800, b = new Uint8Array(44 + n), v = new DataView(b.buffer), w = (o, s) => [...s].forEach((c, i) => b[o + i] = c.charCodeAt(0));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
 function primeSpeech() {
-  if (speechReady || !('speechSynthesis' in window)) return;
-  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); speechReady = true; } catch {}
+  if (speechReady) return;
+  speechReady = true;
+  // unlock the shared audio player (for recorded voices) and speech (fallback voice)
+  try { if (!audioEl.src || audioEl.paused) { audioEl.src = silentWav(); audioEl.play().catch(() => {}); } } catch {}
+  try { if ('speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } } catch {}
 }
 document.addEventListener('pointerdown', primeSpeech, { capture: true });
 function pickVoice() {
@@ -362,7 +381,22 @@ function pickVoice() {
   return vs.find(v => /en-AU/i.test(v.lang) && /Karen|Catherine|Lee/i.test(v.name)) || vs.find(v => /en-AU/i.test(v.lang)) || vs.find(v => /Samantha|Karen|Daniel/i.test(v.name)) || vs[0];
 }
 const LOVE_LINE = 'Sorry, I’m busy at the moment, but I love you, and I’ll talk soon.';
-function sayLove(name) {
+let loveVoiceUrl = null;
+async function playLove(r) {
+  loveVoiceUrl = null;
+  if (r.deferred_voice_path) {
+    const u = await signedUrls([r.deferred_voice_path]);
+    loveVoiceUrl = u[r.deferred_voice_path] || null;
+  }
+  sayLove();
+}
+function sayLove() {
+  if (loveVoiceUrl) {
+    try { speechSynthesis.cancel(); } catch {}
+    audioEl.src = loveVoiceUrl;
+    audioEl.play().catch(() => { $('loveSay').textContent = '🔊 Tap to hear it'; });
+    return;
+  }
   if (!('speechSynthesis' in window)) return;
   try {
     speechSynthesis.cancel();
@@ -376,14 +410,15 @@ let loveFrom = '';
 function showLove(r) {
   loveFrom = r.deferred_by || 'Your grown-up';
   $('loveMsg').textContent = `${loveFrom}: “${LOVE_LINE}”`;
+  $('loveSay').textContent = '🔊 Hear it again';
   $('love').classList.add('on');
-  sayLove(loveFrom);
+  playLove(r);
   $('bigBtn').classList.remove('waiting');
   const t = new Date(r.deferred_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   $('kidStatus').textContent = `💖 ${loveFrom} is busy until about ${t}.`;
 }
-window.closeLove = () => { $('love').classList.remove('on'); try { speechSynthesis.cancel(); } catch {} };
-$('loveSay').onclick = () => sayLove(loveFrom);
+window.closeLove = () => { $('love').classList.remove('on'); try { speechSynthesis.cancel(); } catch {} try { audioEl.pause(); } catch {} };
+$('loveSay').onclick = () => { $('loveSay').textContent = '🔊 Hear it again'; sayLove(); };
 
 // ---- one request every 10 minutes ----
 // Per parent: asking Dad blocks Dad for 10 min; "Anyone" blocks everyone (it pings them all).
@@ -479,6 +514,67 @@ async function loadRequests(highlightId) {
   el.querySelectorAll('button[data-id]').forEach(b => b.onclick = () => startCapture(data.find(r => r.id === b.dataset.id)));
   el.querySelectorAll('button[data-snz]').forEach(b => b.onclick = () => openSnooze(data.find(r => r.id === b.dataset.snz)));
 }
+// ---------- parent's recorded voice message ----------
+let myVoicePath = null, recorder = null, recChunks = [], recBlob = null, recTimer = null;
+const audioEl = new Audio(); audioEl.playsInline = true;
+async function loadMyVoice() {
+  const { data } = await sb.from('pp_devices').select('voice_path').eq('id', me.id).maybeSingle();
+  myVoicePath = data?.voice_path || null;
+  $('voicePlayCur').style.display = myVoicePath ? '' : 'none';
+  $('voiceInfo').textContent = myVoicePath
+    ? '✅ Kids will hear your own voice when you tap Not now. Record again any time to change it.'
+    : 'Record yourself saying something like “Sorry, I’m busy at the moment, but I love you and I’ll talk soon.” Until you do, kids hear the iPad’s voice.';
+}
+function pickRecType() {
+  const opts = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
+  return window.MediaRecorder ? opts.find(t => MediaRecorder.isTypeSupported?.(t)) || '' : '';
+}
+function stopRec() { if (recorder && recorder.state === 'recording') recorder.stop(); }
+$('recBtn').onclick = async () => {
+  if (recorder && recorder.state === 'recording') return stopRec();
+  if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) return toast('This device can’t record audio here.');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return toast('Allow the microphone to record your message.', 4000); }
+  const type = pickRecType();
+  recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  recChunks = [];
+  recorder.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
+  recorder.onstop = () => {
+    stream.getTracks().forEach(t => t.stop());
+    clearInterval(recTimer);
+    recBlob = new Blob(recChunks, { type: (recorder.mimeType || type || 'audio/mp4').split(';')[0] });
+    $('recBtn').textContent = '🎙️ Record again';
+    $('recActions').style.display = recBlob.size ? 'flex' : 'none';
+  };
+  recorder.start();
+  let left = 15;
+  $('recBtn').textContent = `⏹ Stop (${left})`;
+  $('recActions').style.display = 'none';
+  recTimer = setInterval(() => { left--; $('recBtn').textContent = `⏹ Stop (${left})`; if (left <= 0) stopRec(); }, 1000);
+};
+$('recPlay').onclick = () => { if (!recBlob) return; audioEl.src = URL.createObjectURL(recBlob); audioEl.play().catch(() => {}); };
+$('recSave').onclick = async () => {
+  if (!recBlob) return;
+  busy(true, 'Saving your message…');
+  try {
+    const ext = recBlob.type.includes('webm') ? 'webm' : recBlob.type.includes('ogg') ? 'ogg' : 'm4a';
+    const path = `voice/${me.id}-${Date.now()}.${ext}`;
+    const up = await sb.storage.from(BUCKET).upload(path, recBlob, { contentType: recBlob.type || 'audio/mp4' });
+    if (up.error) throw up.error;
+    const { error } = await sb.from('pp_devices').update({ voice_path: path }).eq('id', me.id);
+    if (error) throw error;
+    recBlob = null; $('recActions').style.display = 'none'; $('recBtn').textContent = '🎙️ Record again';
+    await loadMyVoice();
+    busy(false); toast('💖 Saved! Kids will hear your voice.');
+  } catch (e) { console.error(e); busy(false); toast('Couldn’t save — check your connection.'); }
+};
+$('voicePlayCur').onclick = async () => {
+  if (!myVoicePath) return;
+  const u = await signedUrls([myVoicePath]);
+  audioEl.src = u[myVoicePath]; audioEl.play().catch(() => {});
+};
+
 let snoozeReq = null;
 function openSnooze(r) {
   snoozeReq = r;
@@ -489,7 +585,7 @@ document.querySelectorAll('#snooze [data-min]').forEach(b => b.onclick = async (
   const r = snoozeReq; if (!r) return;
   $('snooze').classList.remove('on');
   const until = new Date(Date.now() + Number(b.dataset.min) * 60000).toISOString();
-  const { error } = await sb.from('pp_requests').update({ deferred_until: until, deferred_by: me.name, deferred_by_device_id: me.id, reminded_at: null }).eq('id', r.id);
+  const { error } = await sb.from('pp_requests').update({ deferred_until: until, deferred_by: me.name, deferred_by_device_id: me.id, deferred_voice_path: myVoicePath, reminded_at: null }).eq('id', r.id);
   if (error) return toast('Couldn’t snooze — check your connection.');
   await notify({ target: 'device', device_id: r.kid_device_id, title: `💖 ${me.name} loves you`, body: 'Busy right now, but will talk soon. Tap to hear a message.', url: `./?love=${r.id}`, tag: 'love-' + r.id });
   toast(`💖 Sent. I’ll remind you in ${b.textContent}.`);
@@ -599,7 +695,7 @@ async function route() {
     go('kid'); await loadParents(); await Promise.all([loadKidState(), loadPins('kidMap')]);
   } else {
     $('parHello').textContent = `Hi ${me.name}`;
-    go('parent'); await Promise.all([loadRequests(), loadPins('parMap')]);
+    go('parent'); await Promise.all([loadRequests(), loadPins('parMap'), loadMyVoice()]);
   }
   handleLink(new URL(location.href));
 }
