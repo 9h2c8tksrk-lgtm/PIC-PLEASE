@@ -119,8 +119,9 @@
     <div class="row">
       <button class="role" data-role="kid">🧒<br>Kid</button>
       <button class="role" data-role="parent">🧑<br>Parent</button>
+      <button class="role" data-role="grandparent">👵<br>Grandparent</button>
     </div>
-    <input id="nameIn" type="text" placeholder="Your name (e.g. Mia, Dad)" maxlength="20">
+    <input id="nameIn" type="text" placeholder="Your name (e.g. Mia, Dad, Nana)" maxlength="20">
     <button id="setupBtn">Done</button>
     <button class="ghost" id="setupBack" style="display:none">Back</button>
   </div>
@@ -271,7 +272,7 @@ document.querySelectorAll('.role').forEach(b => b.onclick = () => {
 });
 $('setupBtn').onclick = async () => {
   const name = $('nameIn').value.trim();
-  if (!pickedRole) return toast('Pick Kid or Parent');
+  if (!pickedRole) return toast('Pick Kid, Parent or Grandparent');
   if (!name) return toast('Type your name');
   $('setupBtn').disabled = true;
   const { data, error } = await sb.from('pp_devices').insert({ name, role: pickedRole }).select().single();
@@ -380,13 +381,15 @@ let parents = [];
 let pickedParent = store.get('pp_pick_parent') || 'any';
 const KID_IDLE = 'Tap the button and they’ll get a ping.';
 async function loadParents() {
-  const { data } = await sb.from('pp_devices').select('id,name').eq('role', 'parent').order('created_at');
+  const { data: raw } = await sb.from('pp_devices').select('id,name,role').in('role', ['parent', 'grandparent']).order('created_at');
+  const data = (raw || []).sort((a, b) => (a.role === 'grandparent') - (b.role === 'grandparent'));
   // one chip per name, even if a parent has set up more than one device
-  const seen = new Set(); parents = (data || []).filter(p => { const k = p.name.trim().toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+  const seen = new Set(); parents = data.filter(p => { const k = p.name.trim().toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
   if (pickedParent !== 'any' && !parents.some(p => p.id === pickedParent)) pickedParent = 'any';
   const el = $('parentChips');
-  el.innerHTML = (parents.length > 1 ? `<button class="chip" data-id="any">Anyone</button>` : '') + parents.map(p => `<button class="chip" data-id="${p.id}">${esc(p.name)}</button>`).join('');
-  if (parents.length === 1) pickedParent = parents[0].id;
+  const hasGp = parents.some(p => p.role === 'grandparent'), nPar = parents.filter(p => p.role === 'parent').length;
+  el.innerHTML = (nPar > 1 ? `<button class="chip" data-id="any">${hasGp ? 'Any parent' : 'Anyone'}</button>` : '') + parents.map(p => `<button class="chip" data-id="${p.id}">${p.role === 'grandparent' ? '👵 ' : ''}${esc(p.name)}</button>`).join('');
+  if (nPar <= 1 && pickedParent === 'any' && parents.length) pickedParent = (parents.find(p => p.role === 'parent') || parents[0]).id;
   const paint = () => el.querySelectorAll('.chip').forEach(c => c.classList.toggle('sel', c.dataset.id === pickedParent));
   el.querySelectorAll('.chip').forEach(c => c.onclick = () => { pickedParent = c.dataset.id; store.set('pp_pick_parent', pickedParent); paint(); paintCooldown(); });
   paint();
@@ -454,17 +457,22 @@ window.closeLove = () => { $('love').classList.remove('on'); try { speechSynthes
 $('loveSay').onclick = () => { $('loveSay').textContent = '🔊 Hear it again'; sayLove(); };
 
 // ---- one request every 10 minutes ----
-// Per parent: asking Dad blocks Dad for 10 min; "Anyone" blocks everyone (it pings them all).
+// Per parent: asking Dad blocks Dad for 10 min; "Any parent" blocks all parents (it pings them all).
 const COOLDOWN_MS = 10 * 60 * 1000;
 let recentReqs = [], cdTimer = null;
 const BIG_HTML = '<span class="emo">📸</span>Send me<br>a pic!';
 const devName = (id) => { const p = parents.find(x => x.id === id); return p ? p.name.trim().toLowerCase() : null; };
+// "Any parent" only pings parents, so it doesn't use up a grandparent's turn (and vice versa).
+const devRole = (id) => parents.find(x => x.id === id)?.role || 'parent';
 function nextAllowedFor(pick) {
   const target = pick === 'any' ? null : devName(pick);
+  const targetIsParent = pick === 'any' || devRole(pick) === 'parent';
   let t = 0;
   for (const r of recentReqs) {
     const rn = r.parent_device_id ? (r._pname ?? null) : null;
-    if (target === null || rn === null || rn === target) t = Math.max(t, new Date(r.created_at).getTime() + COOLDOWN_MS);
+    const rIsParent = !r.parent_device_id || r._prole === 'parent';
+    const clash = (target === null && rIsParent) || (rn === null && targetIsParent) || (rn !== null && rn === target);
+    if (clash) t = Math.max(t, new Date(r.created_at).getTime() + COOLDOWN_MS);
   }
   return t;
 }
@@ -480,10 +488,11 @@ async function loadKidState() {
   const since = new Date(Date.now() - 2 * 86400000).toISOString();
   const [{ data }, { data: devs }] = await Promise.all([
     sb.from('pp_requests').select('*').eq('kid_device_id', me.id).gte('created_at', since).order('created_at', { ascending: false }).limit(20),
-    sb.from('pp_devices').select('id,name').eq('role', 'parent'),
+    sb.from('pp_devices').select('id,name,role').in('role', ['parent', 'grandparent']),
   ]);
   const nm = Object.fromEntries((devs || []).map(d => [d.id, d.name.trim().toLowerCase()]));
-  recentReqs = (data || []).filter(r => Date.now() - new Date(r.created_at) < COOLDOWN_MS).map(r => ({ ...r, _pname: r.parent_device_id ? nm[r.parent_device_id] ?? null : null }));
+  const rl = Object.fromEntries((devs || []).map(d => [d.id, d.role]));
+  recentReqs = (data || []).filter(r => Date.now() - new Date(r.created_at) < COOLDOWN_MS).map(r => ({ ...r, _pname: r.parent_device_id ? nm[r.parent_device_id] ?? null : null, _prole: r.parent_device_id ? rl[r.parent_device_id] : null }));
   startCooldownTicker();
   const r = data?.[0];
   if (!r) return;
@@ -504,7 +513,7 @@ $('bigBtn').onclick = async () => {
     if (/cooldown/.test(error.message || '')) { await loadKidState(); return toast('You can ask again when the timer runs out ⏳'); }
     b.disabled = false; return toast('Hmm, that didn’t send. Try again.');
   }
-  recentReqs.unshift({ ...data, _pname: parentId ? devName(parentId) : null });
+  recentReqs.unshift({ ...data, _pname: parentId ? devName(parentId) : null, _prole: parentId ? devRole(parentId) : null });
   startCooldownTicker();
   b.classList.add('waiting');
   $('kidStatus').textContent = `Ping sent to ${pickedName() || 'everyone'}! Waiting for a pic… 📬`;
@@ -512,7 +521,7 @@ $('bigBtn').onclick = async () => {
   if (parentId) {
     // ping every device that parent has set up (e.g. phone and iPad)
     const nm = pickedName().trim().toLowerCase();
-    const { data: devs } = await sb.from('pp_devices').select('id,name').eq('role', 'parent');
+    const { data: devs } = await sb.from('pp_devices').select('id,name').in('role', ['parent', 'grandparent']);
     await Promise.all((devs || []).filter(d => d.name.trim().toLowerCase() === nm).map(d => notify({ ...msg, target: 'device', device_id: d.id })));
   } else {
     await notify({ ...msg, target: 'parents' });
@@ -531,12 +540,13 @@ async function loadRequests(highlightId) {
   const since = new Date(Date.now() - 2 * 86400000).toISOString();
   const [{ data: all }, { data: devs }] = await Promise.all([
     sb.from('pp_requests').select('*').is('fulfilled_at', null).gte('created_at', since).order('created_at', { ascending: false }),
-    sb.from('pp_devices').select('id,name').eq('role', 'parent'),
+    sb.from('pp_devices').select('id,name').in('role', ['parent', 'grandparent']),
   ]);
   const nameOf = Object.fromEntries((devs || []).map(d => [d.id, d.name.trim().toLowerCase()]));
   const mine = me.name.trim().toLowerCase();
   // show requests sent to "anyone" or to me (on any of my devices)
-  const data = (all || []).filter(r => !r.parent_device_id || nameOf[r.parent_device_id] === mine);
+  // grandparents only see requests sent to them; parents also see "anyone" requests
+  const data = (all || []).filter(r => r.parent_device_id ? nameOf[r.parent_device_id] === mine : me.role === 'parent');
   const el = $('reqList');
   if (!data.length) { el.innerHTML = '<p class="muted" style="text-align:left">No one\'s asking right now.</p>'; return; }
   el.innerHTML = data.map(r => {
@@ -693,7 +703,7 @@ function subscribe() {
       }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'pp_requests' }, async ({ eventType, new: r, old }) => {
-      if (me.role === 'parent') { loadRequests(); return; }
+      if (me.role !== 'kid') { loadRequests(); return; }
       // kid: a parent just tapped "Not now" on a request from a kid on this iPad
       if (eventType === 'UPDATE' && localKid(r.kid_device_id) && r.deferred_until && !r.fulfilled_at && !r.reminded_at && r.deferred_until !== old?.deferred_until) {
         if (r.kid_device_id !== me.id) await switchProfile(r.kid_device_id);
@@ -725,7 +735,7 @@ async function handleLink(u) {
       } else openReveal(r, false);
     }
   }
-  if (rq && me?.role === 'parent') { await loadRequests(rq); toast('Tap “Send” or “Not now” 📷'); }
+  if (rq && me && me.role !== 'kid') { await loadRequests(rq); toast('Tap “Send” or “Not now” 📷'); }
 }
 
 // ---------- routing ----------
@@ -754,7 +764,7 @@ async function route() {
   handleLink(new URL(location.href));
 }
 document.querySelector('#s-install .ghost').onclick = () => { store.set('pp_skip_install', true); go('login'); };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) { if (me.role === 'parent') loadRequests(); else loadKidState(); updateNotifBtns(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) { if (me.role !== 'kid') loadRequests(); else loadKidState(); updateNotifBtns(); } });
 
 await initSW();
 route();
