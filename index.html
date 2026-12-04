@@ -67,6 +67,21 @@
   .muted{color:var(--muted);font-size:14px}
   .busy{position:fixed;inset:0;background:rgba(255,248,241,.85);display:none;align-items:center;justify-content:center;z-index:2500;font-size:20px;font-weight:600;flex-direction:column;gap:10px}
   .busy.on{display:flex}
+  .chips{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;max-width:620px}
+  .chip{width:auto;padding:12px 20px;font-size:20px;border-radius:99px;background:#fff;color:var(--ink);border:3px solid var(--line)}
+  .chip.sel{border-color:var(--accent);background:#fff1ea}
+  #love{position:fixed;inset:0;background:radial-gradient(circle,#ffe3ec,#ffc2d4);display:none;flex-direction:column;align-items:center;justify-content:center;gap:18px;z-index:2100;padding:24px;text-align:center}
+  #love.on{display:flex}
+  #love .heart{font-size:180px;line-height:1;animation:beat 1.1s infinite}
+  @keyframes beat{0%,100%{transform:scale(1)}15%{transform:scale(1.18)}30%{transform:scale(1)}45%{transform:scale(1.12)}}
+  #love .msg{font-size:26px;font-weight:700;color:#7a1f3d;max-width:560px;line-height:1.35}
+  #love button{max-width:340px;background:#e8467c}
+  #love button.ghost{background:transparent;color:#a0526d}
+  #snooze{position:fixed;inset:0;background:rgba(20,12,6,.5);display:none;align-items:flex-end;justify-content:center;z-index:2200}
+  #snooze.on{display:flex}
+  #snooze .sheet{background:#fff;border-radius:24px 24px 0 0;padding:22px 22px calc(22px + env(safe-area-inset-bottom));width:100%;max-width:560px;display:flex;flex-direction:column;gap:12px}
+  .req .btns{display:flex;gap:8px}
+  .req .snz{background:#fbe9dc;color:#7a3e22}
   .spinner{width:44px;height:44px;border-radius:50%;border:5px solid #fbe9dc;border-top-color:var(--accent);animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
 </style>
@@ -113,6 +128,8 @@
 <!-- Kid -->
 <section class="screen" id="s-kid">
   <div class="topbar"><span class="who" id="kidHello"></span><button class="pill notifBtn" style="display:none">🔔 Turn on alerts</button></div>
+  <p style="color:var(--ink);font-weight:600;margin-top:6px">Who do you want a pic from?</p>
+  <div class="chips" id="parentChips"></div>
   <button id="bigBtn"><span class="emo">📸</span>Send me<br>a pic!</button>
   <p id="kidStatus">Tap the button and a grown-up will get a ping.</p>
   <div class="map" id="kidMap"></div>
@@ -138,6 +155,21 @@
   <img id="revImg" alt="">
   <button id="revBtn">📍 Where were you?</button>
   <button class="ghost" style="color:#ddd" onclick="closeReveal()">Close</button>
+</div>
+<div id="love">
+  <div class="heart">💖</div>
+  <div class="msg" id="loveMsg"></div>
+  <button id="loveSay">🔊 Hear it again</button>
+  <button class="ghost" onclick="closeLove()">Close</button>
+</div>
+<div id="snooze">
+  <div class="sheet">
+    <h2 id="snzTitle">Not right now?</h2>
+    <p style="text-align:left">They'll get a 💖 and a voice message saying you're busy but you love them. We'll remind you when the time's up.</p>
+    <div class="row"><button class="soft" data-min="15">15 min</button><button class="soft" data-min="30">30 min</button></div>
+    <div class="row"><button class="soft" data-min="60">1 hour</button><button class="soft" data-min="120">2 hours</button></div>
+    <button class="ghost" onclick="document.getElementById('snooze').classList.remove('on')">Cancel</button>
+  </div>
 </div>
 <div class="busy" id="busy"><div class="spinner"></div><div id="busyTxt">Sending…</div></div>
 <div class="toast" id="toast"></div>
@@ -301,19 +333,127 @@ $('revBtn').onclick = () => {
 };
 
 // ---------- kid ----------
+let parents = [];
+let pickedParent = store.get('pp_pick_parent') || 'any';
+const KID_IDLE = 'Tap the button and they’ll get a ping.';
+async function loadParents() {
+  const { data } = await sb.from('pp_devices').select('id,name').eq('role', 'parent').order('created_at');
+  // one chip per name, even if a parent has set up more than one device
+  const seen = new Set(); parents = (data || []).filter(p => { const k = p.name.trim().toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+  if (pickedParent !== 'any' && !parents.some(p => p.id === pickedParent)) pickedParent = 'any';
+  const el = $('parentChips');
+  el.innerHTML = (parents.length > 1 ? `<button class="chip" data-id="any">Anyone</button>` : '') + parents.map(p => `<button class="chip" data-id="${p.id}">${esc(p.name)}</button>`).join('');
+  if (parents.length === 1) pickedParent = parents[0].id;
+  const paint = () => el.querySelectorAll('.chip').forEach(c => c.classList.toggle('sel', c.dataset.id === pickedParent));
+  el.querySelectorAll('.chip').forEach(c => c.onclick = () => { pickedParent = c.dataset.id; store.set('pp_pick_parent', pickedParent); paint(); paintCooldown(); });
+  paint();
+}
+const pickedName = () => pickedParent === 'any' ? null : parents.find(p => p.id === pickedParent)?.name;
+
+// iOS only lets a page talk after a tap, so "unlock" speech whenever the kid taps something.
+let speechReady = false;
+function primeSpeech() {
+  if (speechReady || !('speechSynthesis' in window)) return;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); speechReady = true; } catch {}
+}
+document.addEventListener('pointerdown', primeSpeech, { capture: true });
+function pickVoice() {
+  const vs = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang));
+  return vs.find(v => /en-AU/i.test(v.lang) && /Karen|Catherine|Lee/i.test(v.name)) || vs.find(v => /en-AU/i.test(v.lang)) || vs.find(v => /Samantha|Karen|Daniel/i.test(v.name)) || vs[0];
+}
+const LOVE_LINE = 'Sorry, I’m busy at the moment, but I love you, and I’ll talk soon.';
+function sayLove(name) {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(LOVE_LINE.replace('’', "'"));
+    const v = pickVoice(); if (v) u.voice = v;
+    u.rate = 0.92; u.pitch = 1.05;
+    speechSynthesis.speak(u);
+  } catch {}
+}
+let loveFrom = '';
+function showLove(r) {
+  loveFrom = r.deferred_by || 'Your grown-up';
+  $('loveMsg').textContent = `${loveFrom}: “${LOVE_LINE}”`;
+  $('love').classList.add('on');
+  sayLove(loveFrom);
+  $('bigBtn').classList.remove('waiting');
+  const t = new Date(r.deferred_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  $('kidStatus').textContent = `💖 ${loveFrom} is busy until about ${t}.`;
+}
+window.closeLove = () => { $('love').classList.remove('on'); try { speechSynthesis.cancel(); } catch {} };
+$('loveSay').onclick = () => sayLove(loveFrom);
+
+// ---- one request every 10 minutes ----
+// Per parent: asking Dad blocks Dad for 10 min; "Anyone" blocks everyone (it pings them all).
+const COOLDOWN_MS = 10 * 60 * 1000;
+let recentReqs = [], cdTimer = null;
+const BIG_HTML = '<span class="emo">📸</span>Send me<br>a pic!';
+const devName = (id) => { const p = parents.find(x => x.id === id); return p ? p.name.trim().toLowerCase() : null; };
+function nextAllowedFor(pick) {
+  const target = pick === 'any' ? null : devName(pick);
+  let t = 0;
+  for (const r of recentReqs) {
+    const rn = r.parent_device_id ? (r._pname ?? null) : null;
+    if (target === null || rn === null || rn === target) t = Math.max(t, new Date(r.created_at).getTime() + COOLDOWN_MS);
+  }
+  return t;
+}
+function paintCooldown() {
+  const b = $('bigBtn'), left = nextAllowedFor(pickedParent) - Date.now();
+  if (left <= 0) { b.disabled = false; b.innerHTML = BIG_HTML; return; }
+  const m = Math.floor(left / 60000), s = Math.floor(left / 1000) % 60;
+  b.disabled = true;
+  b.innerHTML = `<span class="emo">⏳</span>${pickedName() ? 'Ask ' + esc(pickedName()) : 'Next pic'}<br>in ${m}:${String(s).padStart(2, '0')}`;
+}
+function startCooldownTicker() { clearInterval(cdTimer); paintCooldown(); cdTimer = setInterval(paintCooldown, 1000); }
+async function loadKidState() {
+  const since = new Date(Date.now() - 2 * 86400000).toISOString();
+  const [{ data }, { data: devs }] = await Promise.all([
+    sb.from('pp_requests').select('*').eq('kid_device_id', me.id).gte('created_at', since).order('created_at', { ascending: false }).limit(20),
+    sb.from('pp_devices').select('id,name').eq('role', 'parent'),
+  ]);
+  const nm = Object.fromEntries((devs || []).map(d => [d.id, d.name.trim().toLowerCase()]));
+  recentReqs = (data || []).filter(r => Date.now() - new Date(r.created_at) < COOLDOWN_MS).map(r => ({ ...r, _pname: r.parent_device_id ? nm[r.parent_device_id] ?? null : null }));
+  startCooldownTicker();
+  const r = data?.[0];
+  if (!r) return;
+  if (!r.fulfilled_at && r.deferred_until && new Date(r.deferred_until) > new Date()) {
+    const t = new Date(r.deferred_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    $('kidStatus').textContent = `💖 ${r.deferred_by || 'Your grown-up'} is busy until about ${t}.`;
+  } else if (!r.fulfilled_at && Date.now() - new Date(r.created_at) < COOLDOWN_MS) {
+    $('bigBtn').classList.add('waiting'); $('kidStatus').textContent = 'Ping sent! Waiting for a pic… 📬';
+  }
+}
+
 $('bigBtn').onclick = async () => {
   const b = $('bigBtn'); if (b.disabled) return;
   b.disabled = true;
-  const { data, error } = await sb.from('pp_requests').insert({ kid_device_id: me.id, kid_name: me.name }).select().single();
-  if (error) { b.disabled = false; return toast('Hmm, that didn’t send. Try again.'); }
+  const parentId = pickedParent === 'any' ? null : pickedParent;
+  const { data, error } = await sb.from('pp_requests').insert({ kid_device_id: me.id, kid_name: me.name, parent_device_id: parentId }).select().single();
+  if (error) {
+    if (/cooldown/.test(error.message || '')) { await loadKidState(); return toast('You can ask again when the timer runs out ⏳'); }
+    b.disabled = false; return toast('Hmm, that didn’t send. Try again.');
+  }
+  recentReqs.unshift({ ...data, _pname: parentId ? devName(parentId) : null });
+  startCooldownTicker();
   b.classList.add('waiting');
-  $('kidStatus').textContent = 'Ping sent! Waiting for a pic… 📬';
-  await notify({ target: 'parents', title: `📸 ${me.name} wants a pic!`, body: 'Tap to take a photo and send it.', url: `./?req=${data.id}`, tag: 'req-' + data.id });
-  setTimeout(() => { b.disabled = false; }, 20000);
+  $('kidStatus').textContent = `Ping sent to ${pickedName() || 'everyone'}! Waiting for a pic… 📬`;
+  const msg = { title: `📸 ${me.name} wants a pic!`, body: 'Tap to send a photo, or tap “Not now”.', url: `./?req=${data.id}`, tag: 'req-' + data.id };
+  if (parentId) {
+    // ping every device that parent has set up (e.g. phone and iPad)
+    const nm = pickedName().trim().toLowerCase();
+    const { data: devs } = await sb.from('pp_devices').select('id,name').eq('role', 'parent');
+    await Promise.all((devs || []).filter(d => d.name.trim().toLowerCase() === nm).map(d => notify({ ...msg, target: 'device', device_id: d.id })));
+  } else {
+    await notify({ ...msg, target: 'parents' });
+  }
 };
 function kidGotPhoto(r) {
   $('bigBtn').classList.remove('waiting');
-  $('kidStatus').textContent = 'Tap the button and a grown-up will get a ping.';
+  $('kidStatus').textContent = KID_IDLE;
+  closeLove();
   openReveal(r, true);
 }
 
@@ -321,12 +461,40 @@ function kidGotPhoto(r) {
 let pendingReq = null; // request being answered (null = surprise to all)
 async function loadRequests(highlightId) {
   const since = new Date(Date.now() - 2 * 86400000).toISOString();
-  const { data } = await sb.from('pp_requests').select('*').is('fulfilled_at', null).gte('created_at', since).order('created_at', { ascending: false });
+  const [{ data: all }, { data: devs }] = await Promise.all([
+    sb.from('pp_requests').select('*').is('fulfilled_at', null).gte('created_at', since).order('created_at', { ascending: false }),
+    sb.from('pp_devices').select('id,name').eq('role', 'parent'),
+  ]);
+  const nameOf = Object.fromEntries((devs || []).map(d => [d.id, d.name.trim().toLowerCase()]));
+  const mine = me.name.trim().toLowerCase();
+  // show requests sent to "anyone" or to me (on any of my devices)
+  const data = (all || []).filter(r => !r.parent_device_id || nameOf[r.parent_device_id] === mine);
   const el = $('reqList');
-  if (!data || !data.length) { el.innerHTML = '<p class="muted" style="text-align:left">No one\'s asking right now.</p>'; return; }
-  el.innerHTML = data.map(r => `<div class="req${r.id === highlightId ? ' hl' : ''}"><div class="t"><b>${esc(r.kid_name)}</b> wants a pic<small>${ago(r.created_at)}</small></div><button data-id="${r.id}">📷 Take photo</button></div>`).join('');
-  el.querySelectorAll('button').forEach(b => b.onclick = () => startCapture(data.find(r => r.id === b.dataset.id)));
+  if (!data.length) { el.innerHTML = '<p class="muted" style="text-align:left">No one\'s asking right now.</p>'; return; }
+  el.innerHTML = data.map(r => {
+    const snoozed = r.deferred_until && new Date(r.deferred_until) > new Date();
+    const sub = snoozed ? `💖 Snoozed until ${new Date(r.deferred_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : `${ago(r.created_at)}${r.parent_device_id ? ' · asked for you' : ' · asked anyone'}`;
+    return `<div class="req${r.id === highlightId ? ' hl' : ''}"><div class="t"><b>${esc(r.kid_name)}</b> wants a pic<small>${sub}</small></div><div class="btns">${snoozed ? '' : `<button class="snz" data-snz="${r.id}">⏰ Not now</button>`}<button data-id="${r.id}">📷 Send</button></div></div>`;
+  }).join('');
+  el.querySelectorAll('button[data-id]').forEach(b => b.onclick = () => startCapture(data.find(r => r.id === b.dataset.id)));
+  el.querySelectorAll('button[data-snz]').forEach(b => b.onclick = () => openSnooze(data.find(r => r.id === b.dataset.snz)));
 }
+let snoozeReq = null;
+function openSnooze(r) {
+  snoozeReq = r;
+  $('snzTitle').textContent = `Not right now for ${r.kid_name}?`;
+  $('snooze').classList.add('on');
+}
+document.querySelectorAll('#snooze [data-min]').forEach(b => b.onclick = async () => {
+  const r = snoozeReq; if (!r) return;
+  $('snooze').classList.remove('on');
+  const until = new Date(Date.now() + Number(b.dataset.min) * 60000).toISOString();
+  const { error } = await sb.from('pp_requests').update({ deferred_until: until, deferred_by: me.name, deferred_by_device_id: me.id, reminded_at: null }).eq('id', r.id);
+  if (error) return toast('Couldn’t snooze — check your connection.');
+  await notify({ target: 'device', device_id: r.kid_device_id, title: `💖 ${me.name} loves you`, body: 'Busy right now, but will talk soon. Tap to hear a message.', url: `./?love=${r.id}`, tag: 'love-' + r.id });
+  toast(`💖 Sent. I’ll remind you in ${b.textContent}.`);
+  loadRequests();
+});
 let geoPromise = null;
 function getLocation() {
   return new Promise(res => {
@@ -364,7 +532,7 @@ $('cam').onchange = async () => {
     const { data: photo, error } = await sb.from('pp_photos').insert(row).select().single();
     if (error) throw error;
     if (pendingReq) {
-      await sb.from('pp_requests').update({ fulfilled_at: new Date().toISOString() }).eq('kid_device_id', pendingReq.kid_device_id).is('fulfilled_at', null);
+      await sb.from('pp_requests').update({ fulfilled_at: new Date().toISOString() }).eq('id', pendingReq.id);
       await notify({ target: 'device', device_id: pendingReq.kid_device_id, title: `🎉 ${me.name} sent you a pic!`, body: loc ? 'Tap to see it and where they are.' : 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id });
     } else {
       const { data: kids } = await sb.from('pp_devices').select('id').eq('role', 'kid');
@@ -390,13 +558,23 @@ function subscribe() {
         const u = await signedUrls([r.path]); r.url = u[r.path]; photoCache[r.id] = r; kidGotPhoto(r);
       }
     })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'pp_requests' }, () => { if (me.role === 'parent') loadRequests(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'pp_requests' }, ({ eventType, new: r, old }) => {
+      if (me.role === 'parent') { loadRequests(); return; }
+      // kid: a parent just tapped "Not now" on my request
+      if (eventType === 'UPDATE' && r.kid_device_id === me.id && r.deferred_until && !r.fulfilled_at && !r.reminded_at && r.deferred_until !== old?.deferred_until) showLove(r);
+    })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'pp_devices' }, () => { if (me.role === 'kid') loadParents().then(paintCooldown); })
     .subscribe();
 }
 
 // ---------- deep links from notifications ----------
 async function handleLink(u) {
-  const ph = u.searchParams.get('photo'), rq = u.searchParams.get('req');
+  const ph = u.searchParams.get('photo'), rq = u.searchParams.get('req'), lv = u.searchParams.get('love');
+  if (lv && me?.role === 'kid') {
+    const { data } = await sb.from('pp_requests').select('*').eq('id', lv).maybeSingle();
+    if (data?.deferred_until && !data.fulfilled_at) showLove(data);
+    history.replaceState(null, '', location.pathname);
+  }
   if (ph) {
     let r = photoCache[ph];
     if (!r) { const { data } = await sb.from('pp_photos').select('*').eq('id', ph).single(); r = data; }
@@ -418,7 +596,7 @@ async function route() {
   updateNotifBtns(); saveSubscription(); subscribe();
   if (me.role === 'kid') {
     $('kidHello').textContent = `Hi ${me.name}! 👋`;
-    go('kid'); await loadPins('kidMap');
+    go('kid'); await loadParents(); await Promise.all([loadKidState(), loadPins('kidMap')]);
   } else {
     $('parHello').textContent = `Hi ${me.name}`;
     go('parent'); await Promise.all([loadRequests(), loadPins('parMap')]);
@@ -426,7 +604,7 @@ async function route() {
   handleLink(new URL(location.href));
 }
 document.querySelector('#s-install .ghost').onclick = () => { store.set('pp_skip_install', true); go('login'); };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) { if (me.role === 'parent') loadRequests(); updateNotifBtns(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) { if (me.role === 'parent') loadRequests(); else loadKidState(); updateNotifBtns(); } });
 
 await initSW();
 route();
