@@ -533,13 +533,16 @@ $('bigBtn').onclick = async () => {
     await notify({ ...msg, target: 'parents' });
   }
 };
-// ---- kid sends a pic to a grown-up (also one per grown-up every 10 minutes) ----
+// ---- kid sends a pic to a grown-up: up to 4 pics in any 10 minutes (to anyone) ----
+const SEND_LIMIT = 4;
 let recentSent = [];
+const sentTimes = () => recentSent.map(r => new Date(r.created_at).getTime()).filter(t => Date.now() - t < COOLDOWN_MS).sort((a, b) => b - a);
+const nextSendAt = () => { const ts = sentTimes(); return ts.length >= SEND_LIMIT ? ts[SEND_LIMIT - 1] + COOLDOWN_MS : 0; };
 function paintSendBtn() {
-  const b = $('kidSendBtn'), who = pickedName() || 'everyone', left = nextAllowedFor(pickedParent, recentSent) - Date.now();
-  if (left <= 0) { b.disabled = false; b.textContent = `📷 Send ${who} a pic`; return; }
+  const b = $('kidSendBtn'), who = pickedName() || 'everyone', left = nextSendAt() - Date.now();
+  if (left <= 0) { const n = SEND_LIMIT - sentTimes().length; b.disabled = false; b.textContent = `📷 Send ${who} a pic` + (n < SEND_LIMIT ? ` (${n} left)` : ''); return; }
   const m = Math.floor(left / 60000), s = Math.floor(left / 1000) % 60;
-  b.disabled = true; b.textContent = `📷 Send ${who} a pic in ${m}:${String(s).padStart(2, '0')}`;
+  b.disabled = true; b.textContent = `📷 More pics in ${m}:${String(s).padStart(2, '0')}`;
 }
 $('kidSendBtn').onclick = () => {
   if ($('kidSendBtn').disabled) return;
@@ -549,12 +552,13 @@ $('kidSendBtn').onclick = () => {
 $('kidCam').onchange = async () => {
   const file = $('kidCam').files[0]; if (!file) return;
   const parentId = pickedParent === 'any' ? null : pickedParent, who = pickedName();
-  if (nextAllowedFor(pickedParent, recentSent) > Date.now()) return toast('You can send another one when the timer runs out ⏳');
+  if (nextSendAt() > Date.now()) return toast('You can send another one when the timer runs out ⏳');
   busy(true, 'Sending…');
   try {
     const [loc, path] = await Promise.all([geoPromise, uploadPhoto(file)]);
     const row = { from_kid: true, from_device_id: me.id, from_name: me.name, to_device_id: parentId, path: path.path, lat: loc?.lat ?? null, lng: loc?.lng ?? null, approximate: false };
     const { data: photo, error } = await sb.from('pp_photos').insert(row).select().single();
+    if (error && /cooldown/.test(error.message || '')) { busy(false); await loadKidState(); return toast('That’s 4 pics! You can send more when the timer runs out ⏳', 4000); }
     if (error) throw error;
     recentSent.unshift({ created_at: photo.created_at, parent_device_id: parentId, _pname: parentId ? devName(parentId) : null, _prole: parentId ? devRole(parentId) : null });
     startCooldownTicker();
