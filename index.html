@@ -82,6 +82,11 @@
   #snooze .sheet{background:#fff;border-radius:24px 24px 0 0;padding:22px 22px calc(22px + env(safe-area-inset-bottom));width:100%;max-width:560px;display:flex;flex-direction:column;gap:12px}
   .req .btns{display:flex;gap:8px}
   .req .snz{background:#fbe9dc;color:#7a3e22}
+  .thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px;margin-top:10px}
+  .thumb{background:none;padding:0;color:var(--ink);border-radius:14px;text-align:left;font-size:15px;position:relative}
+  .thumb img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px;display:block;border:1px solid var(--line)}
+  .thumb small{display:block;color:var(--muted);font-weight:500;font-size:13px}
+  .thumb.new img{border:3px solid var(--accent)}
   .spinner{width:44px;height:44px;border-radius:50%;border:5px solid #fbe9dc;border-top-color:var(--accent);animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
 </style>
@@ -146,6 +151,10 @@
   <div class="card">
     <h2>Photo requests</h2>
     <div id="reqList"><p class="muted" style="text-align:left">No one's asking right now.</p></div>
+  </div>
+  <div class="card">
+    <h2>💌 Pics from the kids</h2>
+    <div id="kidPics"><p class="muted" style="text-align:left">No pics from the kids yet.</p></div>
   </div>
   <div class="card" style="display:flex;flex-direction:column;gap:12px">
     <label class="sw">Show approximate location only (suburb level)<input type="checkbox" id="approx"></label>
@@ -603,6 +612,27 @@ async function loadRequests(highlightId) {
   el.querySelectorAll('button[data-id]').forEach(b => b.onclick = () => startCapture(data.find(r => r.id === b.dataset.id)));
   el.querySelectorAll('button[data-snz]').forEach(b => b.onclick = () => openSnooze(data.find(r => r.id === b.dataset.snz)));
 }
+// ---------- pics the kids sent me ----------
+let kidPicsSeen = store.get('pp_kidpics_seen') || 0;
+async function loadKidPics(highlightId) {
+  const since = new Date(Date.now() - 7 * 86400000).toISOString();
+  const [{ data }, forMe] = await Promise.all([
+    sb.from('pp_photos').select('*').eq('from_kid', true).gte('created_at', since).order('created_at', { ascending: false }).limit(60),
+    kidPhotoForMe(),
+  ]);
+  const rows = (data || []).filter(forMe);
+  const el = $('kidPics');
+  if (!rows.length) { el.innerHTML = '<p class="muted" style="text-align:left">No pics from the kids yet.</p>'; return; }
+  const urls = await signedUrls(rows.map(r => r.path));
+  rows.forEach(r => { r.url = urls[r.path]; photoCache[r.id] = r; });
+  el.innerHTML = '<div class="thumbs">' + rows.map(r => {
+    const isNew = r.id === highlightId || new Date(r.created_at).getTime() > kidPicsSeen;
+    return `<button class="thumb${isNew ? ' new' : ''}" data-id="${r.id}"><img src="${r.url || ''}" alt="" loading="lazy"><b>${esc(r.from_name)}</b><small>${ago(r.created_at)}</small></button>`;
+  }).join('') + '</div>';
+  el.querySelectorAll('.thumb').forEach(b => b.onclick = () => { b.classList.remove('new'); openReveal(photoCache[b.dataset.id], false); });
+  kidPicsSeen = Date.now(); store.set('pp_kidpics_seen', kidPicsSeen);
+}
+
 // ---------- parent's recorded voice message ----------
 let myVoicePath = null, recorder = null, recChunks = [], recBlob = null, recTimer = null;
 const audioEl = new Audio(); audioEl.playsInline = true;
@@ -755,6 +785,7 @@ function subscribe() {
           const u = await signedUrls([r.path]); r.url = u[r.path]; photoCache[r.id] = r;
           if (r.lat != null && !markers.parMap?.[r.id]) addMarker('parMap', r, false);
           openReveal(r, true);
+          loadKidPics(r.id);
         }
         return;
       }
@@ -824,12 +855,12 @@ async function route() {
     go('kid'); await loadParents(); await Promise.all([loadKidState(), loadPins('kidMap')]);
   } else {
     $('parHello').textContent = `Hi ${me.name}`;
-    go('parent'); await Promise.all([loadRequests(), loadPins('parMap'), loadMyVoice()]);
+    go('parent'); await Promise.all([loadRequests(), loadKidPics(), loadPins('parMap'), loadMyVoice()]);
   }
   handleLink(new URL(location.href));
 }
 document.querySelector('#s-install .ghost').onclick = () => { store.set('pp_skip_install', true); go('login'); };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) { if (me.role !== 'kid') loadRequests(); else loadKidState(); updateNotifBtns(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && me) { if (me.role !== 'kid') { loadRequests(); loadKidPics(); } else loadKidState(); updateNotifBtns(); } });
 
 await initSW();
 route();
