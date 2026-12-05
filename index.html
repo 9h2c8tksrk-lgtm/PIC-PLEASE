@@ -135,6 +135,7 @@
   <div class="chips" id="parentChips"></div>
   <button id="bigBtn"><span class="emo">📸</span>Send me<br>a pic!</button>
   <p id="kidStatus">Tap the button and a grown-up will get a ping.</p>
+  <button class="soft" id="kidSendBtn" style="max-width:340px">📷 Send them a pic</button>
   <div class="map" id="kidMap"></div>
   <p class="muted" id="kidCount"></p>
 </section>
@@ -187,6 +188,7 @@
 <div class="busy" id="busy"><div class="spinner"></div><div id="busyTxt">Sending…</div></div>
 <div class="toast" id="toast"></div>
 <input type="file" id="cam" accept="image/*" capture="environment" style="display:none">
+<input type="file" id="kidCam" accept="image/*" capture="environment" style="display:none">
 
 <script type="module">
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
@@ -294,7 +296,7 @@ async function switchProfile(id) {
   const p = profiles.find(x => x.id === id); if (!p) return;
   me = p; store.set('pp_device', me);
   closeReveal(); closeLove();
-  recentReqs = []; photoCache = {};
+  recentReqs = []; recentSent = []; photoCache = {};
   if (markers.kidMap) { Object.values(markers.kidMap).forEach(m => m.remove()); markers.kidMap = {}; }
   $('bigBtn').classList.remove('waiting'); $('kidStatus').textContent = KID_IDLE;
   await route();
@@ -331,9 +333,10 @@ let photoCache = {};
 async function loadPins(elId) {
   const m = makeMap(elId);
   let q = sb.from('pp_photos').select('*').order('created_at', { ascending: false }).limit(200);
-  if (me.role === 'kid') q = q.or(`to_device_id.is.null,to_device_id.eq.${me.id}`);
+  if (me.role === 'kid') q = q.eq('from_kid', false).or(`to_device_id.is.null,to_device_id.eq.${me.id}`);
   const { data } = await q;
-  const rows = data || [];
+  let rows = data || [];
+  if (me.role !== 'kid') { const forMe = await kidPhotoForMe(); rows = rows.filter(r => !r.from_kid || forMe(r)); }
   const urls = await signedUrls(rows.map(r => r.path));
   const pts = [];
   rows.forEach(r => {
@@ -464,11 +467,11 @@ const BIG_HTML = '<span class="emo">📸</span>Send me<br>a pic!';
 const devName = (id) => { const p = parents.find(x => x.id === id); return p ? p.name.trim().toLowerCase() : null; };
 // "Any parent" only pings parents, so it doesn't use up a grandparent's turn (and vice versa).
 const devRole = (id) => parents.find(x => x.id === id)?.role || 'parent';
-function nextAllowedFor(pick) {
+function nextAllowedFor(pick, list = recentReqs) {
   const target = pick === 'any' ? null : devName(pick);
   const targetIsParent = pick === 'any' || devRole(pick) === 'parent';
   let t = 0;
-  for (const r of recentReqs) {
+  for (const r of list) {
     const rn = r.parent_device_id ? (r._pname ?? null) : null;
     const rIsParent = !r.parent_device_id || r._prole === 'parent';
     const clash = (target === null && rIsParent) || (rn === null && targetIsParent) || (rn !== null && rn === target);
@@ -477,6 +480,7 @@ function nextAllowedFor(pick) {
   return t;
 }
 function paintCooldown() {
+  paintSendBtn();
   const b = $('bigBtn'), left = nextAllowedFor(pickedParent) - Date.now();
   if (left <= 0) { b.disabled = false; b.innerHTML = BIG_HTML; return; }
   const m = Math.floor(left / 60000), s = Math.floor(left / 1000) % 60;
@@ -486,12 +490,14 @@ function paintCooldown() {
 function startCooldownTicker() { clearInterval(cdTimer); paintCooldown(); cdTimer = setInterval(paintCooldown, 1000); }
 async function loadKidState() {
   const since = new Date(Date.now() - 2 * 86400000).toISOString();
-  const [{ data }, { data: devs }] = await Promise.all([
+  const [{ data }, { data: devs }, { data: sent }] = await Promise.all([
     sb.from('pp_requests').select('*').eq('kid_device_id', me.id).gte('created_at', since).order('created_at', { ascending: false }).limit(20),
     sb.from('pp_devices').select('id,name,role').in('role', ['parent', 'grandparent']),
+    sb.from('pp_photos').select('created_at,to_device_id').eq('from_device_id', me.id).gte('created_at', new Date(Date.now() - COOLDOWN_MS).toISOString()),
   ]);
   const nm = Object.fromEntries((devs || []).map(d => [d.id, d.name.trim().toLowerCase()]));
   const rl = Object.fromEntries((devs || []).map(d => [d.id, d.role]));
+  recentSent = (sent || []).map(r => ({ created_at: r.created_at, parent_device_id: r.to_device_id, _pname: r.to_device_id ? nm[r.to_device_id] ?? null : null, _prole: r.to_device_id ? rl[r.to_device_id] : null }));
   recentReqs = (data || []).filter(r => Date.now() - new Date(r.created_at) < COOLDOWN_MS).map(r => ({ ...r, _pname: r.parent_device_id ? nm[r.parent_device_id] ?? null : null, _prole: r.parent_device_id ? rl[r.parent_device_id] : null }));
   startCooldownTicker();
   const r = data?.[0];
@@ -526,6 +532,42 @@ $('bigBtn').onclick = async () => {
   } else {
     await notify({ ...msg, target: 'parents' });
   }
+};
+// ---- kid sends a pic to a grown-up (also one per grown-up every 10 minutes) ----
+let recentSent = [];
+function paintSendBtn() {
+  const b = $('kidSendBtn'), who = pickedName() || 'everyone', left = nextAllowedFor(pickedParent, recentSent) - Date.now();
+  if (left <= 0) { b.disabled = false; b.textContent = `📷 Send ${who} a pic`; return; }
+  const m = Math.floor(left / 60000), s = Math.floor(left / 1000) % 60;
+  b.disabled = true; b.textContent = `📷 Send ${who} a pic in ${m}:${String(s).padStart(2, '0')}`;
+}
+$('kidSendBtn').onclick = () => {
+  if ($('kidSendBtn').disabled) return;
+  geoPromise = getLocation();
+  $('kidCam').value = ''; $('kidCam').click();
+};
+$('kidCam').onchange = async () => {
+  const file = $('kidCam').files[0]; if (!file) return;
+  const parentId = pickedParent === 'any' ? null : pickedParent, who = pickedName();
+  if (nextAllowedFor(pickedParent, recentSent) > Date.now()) return toast('You can send another one when the timer runs out ⏳');
+  busy(true, 'Sending…');
+  try {
+    const [loc, path] = await Promise.all([geoPromise, uploadPhoto(file)]);
+    const row = { from_kid: true, from_device_id: me.id, from_name: me.name, to_device_id: parentId, path: path.path, lat: loc?.lat ?? null, lng: loc?.lng ?? null, approximate: false };
+    const { data: photo, error } = await sb.from('pp_photos').insert(row).select().single();
+    if (error) throw error;
+    recentSent.unshift({ created_at: photo.created_at, parent_device_id: parentId, _pname: parentId ? devName(parentId) : null, _prole: parentId ? devRole(parentId) : null });
+    startCooldownTicker();
+    const msg = { title: `🎉 ${me.name} sent you a pic!`, body: 'Tap to see it.', url: `./?photo=${photo.id}`, tag: 'photo-' + photo.id };
+    if (parentId) {
+      const nm = who.trim().toLowerCase();
+      const { data: devs } = await sb.from('pp_devices').select('id,name').in('role', ['parent', 'grandparent']);
+      await Promise.all((devs || []).filter(d => d.name.trim().toLowerCase() === nm).map(d => notify({ ...msg, target: 'device', device_id: d.id })));
+    } else {
+      await notify({ ...msg, target: 'parents' });
+    }
+    busy(false); toast(`✅ Sent to ${who || 'everyone'}! 💌`, 3500);
+  } catch (e) { console.error(e); busy(false); toast('Couldn’t send that one — try again.', 4500); }
 };
 function kidGotPhoto(r) {
   $('bigBtn').classList.remove('waiting');
@@ -655,16 +697,27 @@ async function shrink(file) {
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
   return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
 }
+async function uploadPhoto(file) {
+  const blob = await shrink(file);
+  const path = `${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
+  const up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg' });
+  if (up.error) throw up.error;
+  return { path, blob };
+}
+// parents: does this kid photo belong to me? (sent to my name, or to "any parent" if I'm a parent)
+async function kidPhotoForMe() {
+  const { data: devs } = await sb.from('pp_devices').select('id,name').in('role', ['parent', 'grandparent']);
+  const nameOf = Object.fromEntries((devs || []).map(d => [d.id, d.name.trim().toLowerCase()]));
+  const mine = me.name.trim().toLowerCase();
+  return (r) => r.to_device_id ? nameOf[r.to_device_id] === mine : me.role === 'parent';
+}
 $('cam').onchange = async () => {
   const file = $('cam').files[0]; if (!file) return;
   busy(true, 'Finding your spot…');
   try {
     const loc = await geoPromise;
     busy(true, 'Sending…');
-    const blob = await shrink(file);
-    const path = `${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
-    const up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg' });
-    if (up.error) throw up.error;
+    const { path, blob } = await uploadPhoto(file);
     const approx = $('approx').checked;
     const round = v => approx ? Math.round(v * 100) / 100 : v;
     const row = { request_id: pendingReq?.id || null, to_device_id: pendingReq?.kid_device_id || null, from_name: me.name, path, lat: loc ? round(loc.lat) : null, lng: loc ? round(loc.lng) : null, approximate: approx };
@@ -693,7 +746,15 @@ function subscribe() {
   if (channel) return;
   channel = sb.channel('pp-live')
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'pp_photos' }, async ({ new: r }) => {
-      if (me.role !== 'kid') return;
+      if (me.role !== 'kid') {
+        if (r.from_kid && (await kidPhotoForMe())(r)) {
+          const u = await signedUrls([r.path]); r.url = u[r.path]; photoCache[r.id] = r;
+          if (r.lat != null && !markers.parMap?.[r.id]) addMarker('parMap', r, false);
+          openReveal(r, true);
+        }
+        return;
+      }
+      if (r.from_kid) return;
       if (r.to_device_id === me.id || r.to_device_id === null) {
         const u = await signedUrls([r.path]); r.url = u[r.path]; photoCache[r.id] = r; kidGotPhoto(r);
       } else if (localKid(r.to_device_id)) {
